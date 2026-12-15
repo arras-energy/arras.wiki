@@ -1,85 +1,6 @@
-<html><head></head><body><h1>Arras Energy EC2 image: AWS and GitHub setup</h1>
-<p>For <a href="https://github.com/arras-energy/arras/pull/151">arras-energy/arras PR #151</a> (issue <a href="https://github.com/arras-energy/arras/issues/150">#150</a>), workflow <strong>EC2 image</strong>. 2026-12-14.</p>
-<h2>What this setup does</h2>
-<p>The workflow <code>.github/workflows/ec2.yaml</code> builds an Amazon Machine Image (AMI) in your AWS account. To do that, GitHub Actions needs permission to start a temporary EC2 instance, turn it into an AMI, and clean up afterwards.</p>
-<p>The setup below gives it that permission without storing any AWS password or access key in GitHub. It uses <strong>OIDC</strong>: AWS is told to trust short-lived identity tokens that GitHub issues to workflow runs of <code>arras-energy/arras</code> on the <code>main</code> branch, and only those runs may use one IAM role with limited EC2 permissions.</p>
+# Arras Energy EC2 image: AWS and GitHub setup
 
-Part | Task | Where | Time
--- | -- | -- | --
-1 | Pick a region and check it has a default VPC | AWS | 5 min
-2 | Add GitHub as an identity provider in IAM | AWS | 5 min
-3 | Create the permissions policy | AWS | 10 min
-4 | Create the IAM role that GitHub uses | AWS | 10 min
-5 | Make the Docker image package public | GitHub | 5 min
-6 | Set the repository variables | GitHub | 5 min
-7 | Merge PR #151 and run the first build | GitHub | ~20 min
-8 | Launch a test instance and open the page | AWS | 15 min
-9 | Costs, cleanup, and troubleshooting | — | —
-
-
-</li>
-<li>
-<p>When done testing: EC2 → <strong>Instances</strong> → select <code>arras-test</code> → <strong>Instance state</strong> → <strong>Terminate (delete) instance</strong>. Projects on the instance are deleted with it.</p>
-</li>
-</ol>
-<p>If your IP address changes (for example on another network), edit the security group's inbound rules and choose <strong>My IP</strong> again.</p>
-<hr>
-<h2>Part 9. Costs, cleanup, and troubleshooting</h2>
-<h3>Costs</h3>
-<p>Check current AWS prices for your region.</p>
-<ul>
-<li>Each build runs a <code>t3.small</code> instance for about 10 to 15 minutes: a few cents.</li>
-<li>Each kept AMI stores an EBS snapshot of the used part of its 16 GiB disk; with <code>EC2_KEEP_AMIS=3</code> this is usually under a few dollars a month.</li>
-<li>Test instances cost money while running, and their disks while they exist. Terminate them when done.</li>
-<li>Optional: set a budget alert in <strong>Billing and Cost Management</strong> → <strong>Budgets</strong> → <strong>Create budget</strong> → <strong>Monthly cost budget</strong>.</li>
-</ul>
-<h3>Turning builds off and removing everything</h3>
-<ul>
-<li><strong>To turn the automatic builds off:</strong> delete the <code>AWS_ROLE_ARN</code> variable (Part 6). The build job is then skipped; nothing fails.</li>
-<li><strong>To remove everything:</strong> delete the AMIs (EC2 → <strong>AMIs</strong> → <strong>Actions</strong> → <strong>Deregister AMI</strong>) and their snapshots (EC2 → <strong>Snapshots</strong>, tag <code>Application</code> = <code>arras</code>), the role and policy <code>arras-ec2-image-builder</code> (IAM), and, if nothing else uses it, the identity provider <code>token.actions.githubusercontent.com</code>.</li>
-</ul>
-<h3>Troubleshooting</h3>
-<p>Look at the failed step of the <strong>build</strong> job.</p>
-<p><strong><code>Not authorized to perform sts:AssumeRoleWithWebIdentity</code></strong></p>
-<ul>
-<li>The trust policy (Part 4 step 13) has a wrong Account ID, its <code>sub</code> line does not match what GitHub sends (see <em>About the <code>sub</code> line</em> in Part 4; this repository needs <code>repo:arras-energy@118282969/arras@1330987296:ref:refs/heads/main</code>), or the run was started from a branch other than <code>main</code>.</li>
-<li>The identity provider (Part 2) is missing, or its audience is not <code>sts.amazonaws.com</code>.</li>
-<li><code>AWS_ROLE_ARN</code> has a typo or extra spaces.</li>
-</ul>
-<p><strong><code>Could not load credentials</code>, or the build job shows as skipped</strong></p>
-<ul>
-<li><code>AWS_ROLE_ARN</code> is not set, or is set as a secret instead of a variable (it must be on the <strong>Variables</strong> tab).</li>
-</ul>
-<p><strong><code>UnauthorizedOperation</code> or <code>You are not authorized to perform this operation</code> during <em>Build the AMI</em></strong></p>
-<ul>
-<li>The policy (Part 3) is not attached to the role, or the JSON was changed. The message names the missing action; add it to the policy. An organization-wide rule (Service Control Policy) can also block it; ask your AWS organization administrator.</li>
-</ul>
-<p><strong><code>No default VPC for this user</code> or <code>VPCIdNotSpecified</code></strong></p>
-<ul>
-<li>The region has no default VPC; see Part 1.</li>
-</ul>
-<p><strong><code>VcpuLimitExceeded</code> or <code>InstanceLimitExceeded</code></strong></p>
-<ul>
-<li>The account's EC2 limits are too low (common in new accounts). Open <strong>Service Quotas</strong> → <strong>Amazon EC2</strong> → <strong>Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances</strong> and request an increase to at least 4 vCPUs.</li>
-</ul>
-<p><strong><code>Error response from daemon: ... unauthorized</code> or <code>denied</code> in the Packer output, when pulling <code>ghcr.io/arras-energy/arras</code></strong></p>
-<ul>
-<li>The package is not public; see Part 5.</li>
-</ul>
-<p><strong><code>manifest unknown</code> or <code>not found</code> for <code>ghcr.io/arras-energy/arras:sha-...</code></strong></p>
-<ul>
-<li>The Docker workflow did not push that tag. Run the <strong>EC2 image</strong> workflow by hand with the tag <code>latest</code>.</li>
-</ul>
-<p><strong>Timeout waiting for SSH</strong></p>
-<ul>
-<li>A security rule in your account blocks inbound SSH to the temporary <code>packer_...</code> security group, or the default VPC's subnets do not assign public IP addresses. Check <strong>VPC</strong> → <strong>Subnets</strong>: the default subnets should have <strong>Auto-assign public IPv4 address</strong> = Yes.</li>
-</ul>
-<p><strong>The page does not open in the browser (Part 8)</strong></p>
-<ul>
-<li>The security group does not allow ports 8070–8090 from your current IP address, or <code>sudo systemctl status arras</code> shows the service is not running; <code>journalctl -u arras</code> shows why.</li>
-</ul></body></html># Arras Energy EC2 image: AWS and GitHub setup
-
-For [[arras-energy/arras PR #151](https://github.com/arras-energy/arras/pull/151)](https://github.com/arras-energy/arras/pull/151) (issue [[#150](https://github.com/arras-energy/arras/issues/150)](https://github.com/arras-energy/arras/issues/150)), workflow **EC2 image**. 2026-12-14.
+For [arras-energy/arras PR #151](https://github.com/arras-energy/arras/pull/151) (issue [#150](https://github.com/arras-energy/arras/issues/150)), workflow **EC2 image**. 2026-12-14.
 
 ## What this setup does
 
@@ -486,3 +407,4 @@ Look at the failed step of the **build** job.
 **The page does not open in the browser (Part 8)**
 
 - The security group does not allow ports 8070–8090 from your current IP address, or `sudo systemctl status arras` shows the service is not running; `journalctl -u arras` shows why.
+dchassin@Mac-mini downloads % 
